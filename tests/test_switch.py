@@ -11,6 +11,7 @@ from gli4py.error_handling import NonZeroResponse
 from gli4py.models import (
     TailscaleConfigResponse,
     TailscaleConnection,
+    WifiInterface,
     WireguardClientListItem,
     WireguardStatusItem,
 )
@@ -20,7 +21,7 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.glinet.const import DOMAIN
+from custom_components.glinet.const import DOMAIN, SWITCH_SCAN_INTERVAL
 from custom_components.glinet.switch import LedSwitch, TailscaleSwitch
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
 from homeassistant.config_entries import ConfigEntryState
@@ -35,7 +36,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .const import MOCK_MAC, POLLED_METHODS
+from .const import MOCK_MAC, MOCK_WIFI_IFACES, POLLED_METHODS
 
 WG_CLIENTS_OLD_FIRMWARE = [
     WireguardClientListItem(name="wg_home", peer_id=1, group_id=10),
@@ -591,3 +592,60 @@ async def test_led_switch_init_and_is_on_fallbacks(
     # Exercises the else branch in __init__
     assert new_switch._attr_is_on == coordinator.router.led_enabled
     coordinator.data = coordinator_data
+
+
+async def test_wifi_switches_added_after_failed_first_poll(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry: MockConfigEntry,
+    mock_glinet: MagicMock,
+    mock_api: MagicMock,
+) -> None:
+    """Test WiFi switches appear once the interfaces can be read."""
+    mock_api.wifi_ifaces_get.side_effect = NonZeroResponse("API error")
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    unique_id = f"glinet_switch/{MOCK_MAC}/iface_default_radio0"
+    assert registry.async_get_entity_id("switch", DOMAIN, unique_id) is None
+
+    mock_api.wifi_ifaces_get.side_effect = None
+    freezer.tick(SWITCH_SCAN_INTERVAL + timedelta(seconds=1))
+    async_fire_time_changed(hass, fire_all=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    state = hass.states.get(_entity_id(hass, "iface_default_radio0"))
+    assert state is not None
+    assert state.state == STATE_ON
+
+
+async def test_new_wifi_iface_gets_switch(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    init_integration: MockConfigEntry,
+    mock_api: MagicMock,
+) -> None:
+    """Test an interface that appears after setup gets a switch."""
+    ifaces = deepcopy(MOCK_WIFI_IFACES)
+    ifaces["guest6g"] = WifiInterface.from_dict(
+        {
+            "name": "guest6g",
+            "enabled": True,
+            "ssid": "GL-MOCK-6G-Guest",
+            "guest": True,
+            "hidden": False,
+            "encryption": "sae",
+        }
+    )
+    mock_api.wifi_ifaces_get.side_effect = lambda *_a, **_kw: deepcopy(ifaces)
+    freezer.tick(SWITCH_SCAN_INTERVAL + timedelta(seconds=1))
+    async_fire_time_changed(hass, fire_all=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    state = hass.states.get(_entity_id(hass, "iface_guest6g"))
+    assert state is not None
+    assert state.state == STATE_ON
+    assert state.attributes["ssid"] == "GL-MOCK-6G-Guest"
+    assert hass.states.get(_entity_id(hass, "iface_default_radio0")) is not None

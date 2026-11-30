@@ -43,12 +43,27 @@ async def async_setup_entry(
         )
     if router.tailscale_configured:
         switches.append(TailscaleSwitch(coordinator))
-    for iface_name, iface in router.wifi_ifaces.items():
-        switches.append(WifiApSwitch(coordinator, iface_name, iface))
     if router.led_supported:
         switches.append(LedSwitch(coordinator))
     if switches:
         async_add_entities(switches)
+
+    tracked_wifi_ifaces: set[str] = set()
+
+    @callback
+    def _check_wifi_ifaces() -> None:
+        """Add switches for WiFi interfaces not seen before."""
+        new_switches = []
+        for iface_name, iface in router.wifi_ifaces.items():
+            if iface_name in tracked_wifi_ifaces:
+                continue
+            new_switches.append(WifiApSwitch(coordinator, iface_name, iface))
+            tracked_wifi_ifaces.add(iface_name)
+        if new_switches:
+            async_add_entities(new_switches)
+
+    _check_wifi_ifaces()
+    entry.async_on_unload(coordinator.async_add_listener(_check_wifi_ifaces))
 
 
 class GliSwitchBase(GLinetEntity[GLinetSwitchCoordinator], SwitchEntity):
