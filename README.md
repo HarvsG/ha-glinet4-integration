@@ -209,6 +209,7 @@ The integration is known to work on the following models:
 - **GL-MT1300** (Beryl)
 - **GL-B1300** (Convexa-B)
 - **GL-MT6000** (Flint 2)
+- **GL-MT5000** (Brume 3)
 
 _Have you tested this on another GL.iNet router model? Please open an issue or pull request to add it to the list!_
 
